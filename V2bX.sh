@@ -72,7 +72,7 @@ check_ipv6_support() {
 }
 
 confirm() {
-    if [[ $# > 1 ]]; then
+    if [[ $# -gt 1 ]]; then
         echo && read -rp "$1 [默认$2]: " temp
         if [[ x"${temp}" == x"" ]]; then
             temp=$2
@@ -770,7 +770,7 @@ show_menu() {
 }
 
 
-if [[ $# > 0 ]]; then
+if [[ $# -gt 0 ]]; then
     case $1 in
         "start") check_install 0 && start 0 ;;
         "stop") check_install 0 && stop 0 ;;
