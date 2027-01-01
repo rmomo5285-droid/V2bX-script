@@ -255,86 +255,113 @@ add_node_config() {
     fi
 
     local cert_dir="${cfg_dir}/certs/${core}-${NodeType}-${NodeID}"
-    local abuse_guard_config='"LimitConfig": {
-                "AbuseGuardConfig": {
-                    "Enable": true,
-                    "WindowSeconds": 10,
-                    "MaxClientConnections": 20,
-                    "MaxOutboundConnections": 300,
-                    "MaxDistinctDestinations": 256,
-                    "MaxDistinctIPTargets": 128,
-                    "BlockSeconds": 60,
-                    "MaxTrackedUsers": 10000
-                }
-            },'
     local node_config=""
     if [ "$core" == "xray" ]; then
-        node_config=$(cat <<EOF
-{
-            "Core": "$core",
-            "ApiHost": "$ApiHost",
-            "ApiKey": "$ApiKey",
-            $api_protocol_extra
-            "NodeID": $NodeID,
-            "NodeType": "$NodeType",
-            "Timeout": 30,
-            "ListenIP": "0.0.0.0",
-            "SendIP": "0.0.0.0",
-            "DeviceOnlineMinTraffic": 200,
-            "ReportMinTraffic": 0,
-            $entry_tag_extra
-            $abuse_guard_config
-            "EnableProxyProtocol": false,
-            "EnableUot": true,
-            "EnableTFO": true,
-            "DNSType": "UseIPv4",
-            "CertConfig": {
-                "CertMode": "$certmode",
-                "RejectUnknownSni": false,
-                "CertDomain": "$certdomain",
-                "CertFile": "$cert_dir/fullchain.cer",
-                "KeyFile": "$cert_dir/cert.key",
-                "Email": "v2bx@github.com",
-                "Provider": "cloudflare",
-                "DNSEnv": {
-                    "EnvName": "env1"
+        node_config=$(jq -n \
+            --arg core "$core" \
+            --arg api_host "$ApiHost" \
+            --arg api_key "$ApiKey" \
+            --arg api_protocol "${api_protocol:-}" \
+            --argjson node_id "$NodeID" \
+            --arg node_type "$NodeType" \
+            --arg entry_tag "${entry_tag:-}" \
+            --arg certmode "$certmode" \
+            --arg certdomain "$certdomain" \
+            --arg cert_file "$cert_dir/fullchain.cer" \
+            --arg key_file "$cert_dir/cert.key" \
+            '{
+                Core: $core,
+                ApiHost: $api_host,
+                ApiKey: $api_key,
+                NodeID: $node_id,
+                NodeType: $node_type,
+                Timeout: 30,
+                ListenIP: "0.0.0.0",
+                SendIP: "0.0.0.0",
+                DeviceOnlineMinTraffic: 200,
+                ReportMinTraffic: 0,
+                LimitConfig: {
+                    AbuseGuardConfig: {
+                        Enable: true,
+                        WindowSeconds: 10,
+                        MaxClientConnections: 20,
+                        MaxOutboundConnections: 300,
+                        MaxDistinctDestinations: 256,
+                        MaxDistinctIPTargets: 128,
+                        BlockSeconds: 60,
+                        MaxTrackedUsers: 10000
+                    }
+                },
+                EnableProxyProtocol: false,
+                EnableUot: true,
+                EnableTFO: true,
+                DNSType: "UseIPv4",
+                CertConfig: {
+                    CertMode: $certmode,
+                    RejectUnknownSni: false,
+                    CertDomain: $certdomain,
+                    CertFile: $cert_file,
+                    KeyFile: $key_file,
+                    Email: "v2bx@github.com",
+                    Provider: "cloudflare",
+                    DNSEnv: { EnvName: "env1" }
                 }
             }
-        },
-EOF
-)
+            + (if $api_protocol != "" then { ApiProtocol: $api_protocol } else {} end)
+            + (if $entry_tag != "" then { EntryTag: $entry_tag } else {} end)')
+        node_config="${node_config},"
     elif [ "$core" == "hysteria2" ]; then
-        node_config=$(cat <<EOF
-{
-            "Core": "$core",
-            "ApiHost": "$ApiHost",
-            "ApiKey": "$ApiKey",
-            $api_protocol_extra
-            "NodeID": $NodeID,
-            "NodeType": "$NodeType",
-            "Hysteria2ConfigPath": "${cfg_dir}/hy2config.yaml",
-            "Timeout": 30,
-            "ListenIP": "",
-            "SendIP": "0.0.0.0",
-            "DeviceOnlineMinTraffic": 200,
-            "ReportMinTraffic": 0,
-            $entry_tag_extra
-            $abuse_guard_config
-            "CertConfig": {
-                "CertMode": "$certmode",
-                "RejectUnknownSni": false,
-                "CertDomain": "$certdomain",
-                "CertFile": "$cert_dir/fullchain.cer",
-                "KeyFile": "$cert_dir/cert.key",
-                "Email": "v2bx@github.com",
-                "Provider": "cloudflare",
-                "DNSEnv": {
-                    "EnvName": "env1"
+        node_config=$(jq -n \
+            --arg core "$core" \
+            --arg api_host "$ApiHost" \
+            --arg api_key "$ApiKey" \
+            --arg api_protocol "${api_protocol:-}" \
+            --argjson node_id "$NodeID" \
+            --arg node_type "$NodeType" \
+            --arg hy2_cfg "${cfg_dir}/hy2config.yaml" \
+            --arg entry_tag "${entry_tag:-}" \
+            --arg certmode "$certmode" \
+            --arg certdomain "$certdomain" \
+            --arg cert_file "$cert_dir/fullchain.cer" \
+            --arg key_file "$cert_dir/cert.key" \
+            '{
+                Core: $core,
+                ApiHost: $api_host,
+                ApiKey: $api_key,
+                NodeID: $node_id,
+                NodeType: $node_type,
+                Hysteria2ConfigPath: $hy2_cfg,
+                Timeout: 30,
+                ListenIP: "",
+                SendIP: "0.0.0.0",
+                DeviceOnlineMinTraffic: 200,
+                ReportMinTraffic: 0,
+                LimitConfig: {
+                    AbuseGuardConfig: {
+                        Enable: true,
+                        WindowSeconds: 10,
+                        MaxClientConnections: 20,
+                        MaxOutboundConnections: 300,
+                        MaxDistinctDestinations: 256,
+                        MaxDistinctIPTargets: 128,
+                        BlockSeconds: 60,
+                        MaxTrackedUsers: 10000
+                    }
+                },
+                CertConfig: {
+                    CertMode: $certmode,
+                    RejectUnknownSni: false,
+                    CertDomain: $certdomain,
+                    CertFile: $cert_file,
+                    KeyFile: $key_file,
+                    Email: "v2bx@github.com",
+                    Provider: "cloudflare",
+                    DNSEnv: { EnvName: "env1" }
                 }
             }
-        },
-EOF
-)
+            + (if $api_protocol != "" then { ApiProtocol: $api_protocol } else {} end)
+            + (if $entry_tag != "" then { EntryTag: $entry_tag } else {} end)')
+        node_config="${node_config},"
     fi
     nodes_config+=("$node_config")
 }
@@ -416,13 +443,11 @@ generate_config_file() {
     mkdir -p "$cfg_dir" /var/log/V2bX
     chmod 0750 /var/log/V2bX
 
-    if [[ -f "$cfg_dir/config.json" ]]; then
-        cp -a "$cfg_dir/config.json" "$cfg_dir/config.json.bak"
-    fi
     local nodes_config_str="${nodes_config[*]}"
     local formatted_nodes_config="${nodes_config_str%,}"
-
-    cat <<EOF > "$cfg_dir/config.json"
+    local staged_cfg
+    staged_cfg=$(mktemp "$cfg_dir/.config.gen.XXXXXX")
+    cat <<EOF > "$staged_cfg"
 {
     "Log": {
         "Level": "warn",
@@ -432,6 +457,15 @@ generate_config_file() {
     "Nodes": [$formatted_nodes_config]
 }
 EOF
+    if ! jq empty "$staged_cfg" >/dev/null 2>&1; then
+        rm -f -- "$staged_cfg"
+        echo -e "${red}错误：生成的配置 JSON 校验失败，未覆盖原配置。${plain}"
+        return 1
+    fi
+    if [[ -f "$cfg_dir/config.json" ]]; then
+        cp -a "$cfg_dir/config.json" "$cfg_dir/config.json.bak"
+    fi
+    mv -f -- "$staged_cfg" "$cfg_dir/config.json"
 
     write_xray_aux_files "$cfg_dir" 1
     write_hy2_aux_files "$cfg_dir" 1

@@ -7,7 +7,9 @@ plain='\033[0m'
 
 script_repo="rmomo5285-droid/V2bX-script"
 script_branch="master"
-script_base_url="https://raw.githubusercontent.com/${script_repo}/${script_branch}"
+script_gh_proxy="${V2BX_GITHUB_PROXY:-}"
+[[ -n "$script_gh_proxy" && "$script_gh_proxy" != */ ]] && script_gh_proxy="${script_gh_proxy}/"
+script_base_url="${script_gh_proxy}https://raw.githubusercontent.com/${script_repo}/${script_branch}"
 
 # check root
 [[ $EUID -ne 0 ]] && echo -e "${red}错误: ${plain} 必须使用root用户运行此脚本！\n" && exit 1
