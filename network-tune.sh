@@ -313,17 +313,48 @@ effective_memory_bytes() {
 buffer_target_for_memory() {
     local bytes="$1"
     if ((bytes < 268435456)); then
-        printf '1048576\n'
-    elif ((bytes < 536870912)); then
         printf '2097152\n'
-    elif ((bytes < 1073741824)); then
+    elif ((bytes < 536870912)); then
         printf '4194304\n'
-    elif ((bytes < 2147483648)); then
+    elif ((bytes < 1610612736)); then
         printf '8388608\n'
-    elif ((bytes < 4294967296)); then
+    elif ((bytes < 3758096384)); then
         printf '16777216\n'
     else
         printf '33554432\n'
+    fi
+}
+
+default_buffer_for_memory() {
+    local bytes="$1"
+    if ((bytes < 536870912)); then
+        printf '524288\n'
+    elif ((bytes < 1610612736)); then
+        printf '1048576\n'
+    elif ((bytes < 3758096384)); then
+        printf '2097152\n'
+    else
+        printf '4194304\n'
+    fi
+}
+
+udp_min_for_memory() {
+    local bytes="$1"
+    if ((bytes < 3758096384)); then
+        printf '65536\n'
+    else
+        printf '131072\n'
+    fi
+}
+
+backlog_for_memory() {
+    local bytes="$1"
+    if ((bytes < 1610612736)); then
+        printf '4096\n'
+    elif ((bytes < 3758096384)); then
+        printf '8192\n'
+    else
+        printf '16384\n'
     fi
 }
 
@@ -399,8 +430,28 @@ prepare_desired() {
     ((desired_wmem_default > buffer_target)) && desired_wmem_default="$buffer_target"
     ((desired_wmem_default < desired_wmem_min)) && desired_wmem_default="$desired_wmem_min"
 
+    local default_buf udp_min backlog
+    default_buf=$(default_buffer_for_memory "$effective_bytes")
+    udp_min=$(udp_min_for_memory "$effective_bytes")
+    backlog=$(backlog_for_memory "$effective_bytes")
+
     add_desired net.core.rmem_max "$buffer_target"
     add_desired net.core.wmem_max "$buffer_target"
+    if sysctl_get_optional net.core.rmem_default >/dev/null 2>&1; then
+        add_desired net.core.rmem_default "$default_buf"
+    fi
+    if sysctl_get_optional net.core.wmem_default >/dev/null 2>&1; then
+        add_desired net.core.wmem_default "$default_buf"
+    fi
+    if sysctl_get_optional net.ipv4.udp_rmem_min >/dev/null 2>&1; then
+        add_desired net.ipv4.udp_rmem_min "$udp_min"
+    fi
+    if sysctl_get_optional net.ipv4.udp_wmem_min >/dev/null 2>&1; then
+        add_desired net.ipv4.udp_wmem_min "$udp_min"
+    fi
+    if sysctl_get_optional net.core.netdev_max_backlog >/dev/null 2>&1; then
+        add_desired net.core.netdev_max_backlog "$backlog"
+    fi
     add_desired net.ipv4.tcp_rmem "$desired_rmem_min $desired_rmem_default $buffer_target"
     add_desired net.ipv4.tcp_wmem "$desired_wmem_min $desired_wmem_default $buffer_target"
 }
@@ -569,7 +620,7 @@ valid_backup_value() {
         net.core.default_qdisc|net.ipv4.tcp_congestion_control)
             [[ "$value" =~ ^[A-Za-z0-9_.+-]+$ ]]
             ;;
-        net.ipv4.tcp_ecn|net.ipv4.tcp_ecn_fallback|net.core.rmem_max|net.core.wmem_max)
+        net.ipv4.tcp_ecn|net.ipv4.tcp_ecn_fallback|net.core.rmem_max|net.core.wmem_max|net.core.rmem_default|net.core.wmem_default|net.ipv4.udp_rmem_min|net.ipv4.udp_wmem_min|net.core.netdev_max_backlog)
             [[ "$value" =~ ^[0-9]+$ ]]
             ;;
         net.ipv4.tcp_rmem|net.ipv4.tcp_wmem)
@@ -593,7 +644,7 @@ validate_backup() {
         return 1
     }
     read_backup_scalar "$backup_dir/runtime-count" count && [[ "$count" =~ ^[0-9]+$ ]] &&
-        ((count > 0 && count <= 16)) || {
+        ((count > 0 && count <= 32)) || {
         echo "ERROR: invalid backup runtime count: $backup_dir" >&2
         return 1
     }
