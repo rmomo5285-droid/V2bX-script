@@ -11,7 +11,7 @@ skip_resource_guard=1
 
 core_repo="${V2BX_CORE_REPO:-rmomo5285-droid/V2bX}"
 script_repo="${V2BX_SCRIPT_REPO:-rmomo5285-droid/V2bX-script}"
-script_ref="${V2BX_SCRIPT_REF:-v0.1.2}"
+script_ref="${V2BX_SCRIPT_REF:-master}"
 root_dir="${V2BX_MIGRATE_ROOT:-/}"
 service_name="${V2BX_SERVICE_NAME:-V2bX}"
 
@@ -479,6 +479,10 @@ prepare_config() {
     ((skip_config_patch)) && return 0
     jq -e '(.Cores | type) == "array" and (.Cores | length > 0) and (.Nodes | type) == "array" and (.Nodes | length > 0)' "$destination" >/dev/null
     local patched="${destination}.patched"
+    if jq -e 'any(.Cores[]?; .Type == "sing") or any(.Nodes[]?; .Core == "sing" or .Type == "sing")' "$destination" >/dev/null 2>&1; then
+        echo "ERROR: config contains removed 'sing' core/node; migrate those nodes to xray or hysteria2 first" >&2
+        return 1
+    fi
     jq '
       .Log = ((.Log // {}) |
         if ((.Output // "") | length) == 0 then
@@ -488,9 +492,7 @@ prepare_config() {
           .Type as $core_type
           | .Log = ((.Log // {}) |
               if $core_type == "xray" and ((.ErrorPath // "") | length) == 0 then
-                .ErrorPath = "/var/log/V2bX/xray-error.log"
-              elif $core_type == "sing" and ((.Output // "") | length) == 0 then
-                .Output = "/var/log/V2bX/sing.log"
+                .Level = (.Level // "error") | .AccessPath = (.AccessPath // "none") | .ErrorPath = "none"
               elif $core_type == "hysteria2" and ((.Output // "") | length) == 0 then
                 .Output = "/var/log/V2bX/hy2.log"
               else . end))
@@ -501,10 +503,9 @@ prepare_config() {
             WindowSeconds: 10,
             MaxClientConnections: 20,
             MaxOutboundConnections: 300,
-            MaxDistinctDestinations: 128,
-            MaxDistinctIPTargets: 32,
-            MaxDistinctPorts: 16,
-            BlockSeconds: 600,
+            MaxDistinctDestinations: 256,
+            MaxDistinctIPTargets: 128,
+            BlockSeconds: 60,
             MaxTrackedUsers: 10000
           } + (.AbuseGuardConfig // {})))
       )
@@ -512,6 +513,28 @@ prepare_config() {
     jq -e '(.Nodes | type) == "array" and ([.Nodes[] | .LimitConfig.AbuseGuardConfig.Enable] | all(type == "boolean"))' "$patched" >/dev/null
     chmod --reference="$destination" "$patched" 2>/dev/null || chmod 0600 "$patched"
     mv -f -- "$patched" "$destination"
+}
+
+migrate_custom_outbound() {
+    local outbound_path
+    outbound_path=$(root_path /etc/V2bX/custom_outbound.json)
+    [[ -f "$outbound_path" && ! -L "$outbound_path" ]] || return 0
+    command_exists jq || return 0
+    if jq -e 'type == "array" and any(.[]; (.protocol // "" | ascii_downcase) == "blackhole")' "$outbound_path" >/dev/null 2>&1; then
+        local backup="${outbound_path}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
+        local staged="${outbound_path}.migrated"
+        cp -a -- "$outbound_path" "$backup"
+        jq 'map(if (.protocol // "" | ascii_downcase) == "blackhole" then .protocol = "freedom" | .settings = {"firewall":[{"action":"block"}]} else . end)' "$outbound_path" > "$staged"
+        if jq empty "$staged" >/dev/null 2>&1; then
+            chmod --reference="$outbound_path" "$staged" 2>/dev/null || chmod 0644 "$staged"
+            mv -f -- "$staged" "$outbound_path"
+            echo "INFO: migrated legacy blackhole outbound in $outbound_path to freedom firewall block (backup: $backup)"
+        else
+            rm -f -- "$staged"
+            echo "ERROR: failed to migrate $outbound_path; original preserved" >&2
+            return 1
+        fi
+    fi
 }
 
 prepare_hy2() {
@@ -595,6 +618,9 @@ run_apply() {
 
     staged_config="$temp_dir/config.json"
     prepare_config "$config_path" "$staged_config"
+    if ((skip_config_patch == 0)); then
+        migrate_custom_outbound
+    fi
     raw_base="https://raw.githubusercontent.com/$script_repo/$script_ref"
     manifest="$temp_dir/components.sha256"
     download_file "$raw_base/components.sha256" "$manifest"

@@ -108,7 +108,7 @@ install() {
         echo -e "${red}下载安装脚本失败或脚本语法无效${plain}"
         return 1
     fi
-    bash "$installer"
+    V2BX_SCRIPT_REF="$script_branch" bash "$installer"
     local result=$?
     rm -f -- "$installer"
     if [[ $result == 0 ]]; then
@@ -135,9 +135,9 @@ update() {
         return 1
     fi
     if [[ -n "$version" ]]; then
-        bash "$installer" "$version"
+        V2BX_SCRIPT_REF="$script_branch" bash "$installer" "$version"
     else
-        bash "$installer"
+        V2BX_SCRIPT_REF="$script_branch" bash "$installer"
     fi
     local result=$?
     rm -f -- "$installer"
@@ -369,7 +369,7 @@ show_user_log() {
     if [[ -n "$uuid" ]]; then
         pattern="$uuid"
     else
-        pattern='abuse guard rejected|panel (protocol )?rule rejected|policy rejected|node safety rule rejected|connection or device limit rejected|access (domain|protocol).*reject|client_connection_rate|distinct_(destination|ip|port)_scan|outbound_connection_rate|udp_flow_(destination|ip|port)_scan'
+        pattern='abuse guard rejected|panel (protocol |port |ip )?rule rejected|panel_(port|ip|domain|protocol)|policy rejected|node safety rule rejected|connection or device limit rejected|access (domain|protocol).*reject|client_connection_rate|distinct_(destination|ip|port)_scan|outbound_connection_rate|udp_flow_(destination|ip|port)_scan'
     fi
     {
         if [[ x"${release}" != x"alpine" ]]; then
@@ -434,20 +434,140 @@ run_config_generator() {
     [[ -n "$temp" ]] && rm -f -- "$temp"
 }
 
-update_shell() {
-    local temp
-    temp=$(mktemp /usr/bin/.V2bX.update.XXXXXX)
-    if ! curl --proto '=https' --tlsv1.2 -fLsS --retry 3 -o "$temp" "$script_base_url/V2bX.sh" ||
-       ! bash -n "$temp"; then
-        rm -f -- "$temp"
-        echo ""
-        echo -e "${red}下载脚本失败，请检查本机能否连接 Github${plain}"
-        before_show_menu
-    else
-        chmod 0755 "$temp"
-        mv -f -- "$temp" /usr/bin/V2bX
-        echo -e "${green}升级脚本成功，请重新运行脚本${plain}" && exit 0
+run_append_node() {
+    local helper="/usr/local/share/v2bx/initconfig.sh" temp=""
+    if [[ ! -f "$helper" ]]; then
+        temp=$(mktemp)
+        if ! curl --proto '=https' --tlsv1.2 -fLsS --retry 3 -o "$temp" "$script_base_url/initconfig.sh" ||
+           ! bash -n "$temp"; then
+            rm -f -- "$temp"
+            echo -e "${red}配置生成组件下载失败或语法无效${plain}"
+            return 1
+        fi
+        helper="$temp"
     fi
+    source "$helper"
+    append_node_config
+    [[ -n "$temp" ]] && rm -f -- "$temp"
+}
+
+check_config_health() {
+    local cfg_dir="${V2BX_CONFIG_DIR:-/etc/V2bX}"
+    local bin_path="${V2BX_BIN_PATH:-/usr/local/V2bX/V2bX}"
+    local failed=0 warnings=0 f
+    command -v jq >/dev/null 2>&1 || {
+        echo -e "${red}[FAIL] 缺少 jq，请先安装 jq${plain}"
+        return 1
+    }
+    if [[ -x "$bin_path" ]]; then
+        echo -e "${green}[OK] 二进制可执行: $bin_path${plain}"
+    else
+        echo -e "${yellow}[WARN] 二进制不存在或不可执行: $bin_path${plain}"
+        warnings=$((warnings + 1))
+    fi
+    for f in config.json custom_outbound.json route.json accesslog.json; do
+        if [[ -f "$cfg_dir/$f" ]]; then
+            if jq empty "$cfg_dir/$f" >/dev/null 2>&1; then
+                echo -e "${green}[OK] JSON 语法有效: $cfg_dir/$f${plain}"
+            else
+                echo -e "${red}[FAIL] JSON 语法错误: $cfg_dir/$f${plain}"
+                failed=$((failed + 1))
+            fi
+        fi
+    done
+    if [[ -f "$cfg_dir/config.json" ]] && jq empty "$cfg_dir/config.json" >/dev/null 2>&1; then
+        if jq -e 'any(.Cores[]?; .Type == "sing") or any(.Nodes[]?; .Core == "sing" or .Type == "sing")' "$cfg_dir/config.json" >/dev/null 2>&1; then
+            echo -e "${red}[FAIL] 检测到已移除的 sing 核心/节点，请迁移至 xray 或 hysteria2${plain}"
+            failed=$((failed + 1))
+        else
+            echo -e "${green}[OK] 未检测到已移除的 sing 核心${plain}"
+        fi
+        if jq -e '
+            [.Nodes[]? |
+              select((.CertConfig.CertMode // "none") == "http" or
+                     (.CertConfig.CertMode // "none") == "dns" or
+                     (.CertConfig.CertMode // "none") == "self") |
+              {path: [(.CertConfig.CertFile // ""), (.CertConfig.KeyFile // "")], domain: (.CertConfig.CertDomain // "")}
+            ] | group_by(.path) | all((map(.domain) | unique | length) <= 1)
+        ' "$cfg_dir/config.json" >/dev/null 2>&1; then
+            echo -e "${green}[OK] 节点证书路径无域名冲突${plain}"
+        else
+            echo -e "${red}[FAIL] 多个不同证书域名共用了同一证书路径${plain}"
+            failed=$((failed + 1))
+        fi
+        while IFS= read -r cert_file; do
+            [[ -z "$cert_file" ]] && continue
+            if [[ -f "$cert_file" ]]; then
+                echo -e "${green}[OK] 证书文件存在: $cert_file${plain}"
+            else
+                echo -e "${yellow}[WARN] 证书文件不存在: $cert_file${plain}"
+                warnings=$((warnings + 1))
+            fi
+        done < <(jq -r '.Nodes[]? | select((.CertConfig.CertMode // "") == "file") | .CertConfig.CertFile // empty' "$cfg_dir/config.json")
+    fi
+    if [[ -f "$cfg_dir/custom_outbound.json" ]] && jq empty "$cfg_dir/custom_outbound.json" >/dev/null 2>&1; then
+        if jq -e 'any(.[]; (.protocol // "" | ascii_downcase) == "blackhole")' "$cfg_dir/custom_outbound.json" >/dev/null 2>&1; then
+            echo -e "${yellow}[WARN] custom_outbound.json 含旧版 blackhole（运行时会自动兼容转换），建议改为 freedom firewall block${plain}"
+            warnings=$((warnings + 1))
+        else
+            echo -e "${green}[OK] custom_outbound.json 无旧版 blackhole${plain}"
+        fi
+    fi
+    if [[ -f "$cfg_dir/accesslog.json" ]] && jq empty "$cfg_dir/accesslog.json" >/dev/null 2>&1; then
+        if jq -e '
+            ((.QueueCapacity // 0) == 0 or ((.QueueCapacity >= 1) and (.QueueCapacity <= 32768))) and
+            ((.QueueMaxBytes // 0) == 0 or ((.QueueMaxBytes >= 4096) and (.QueueMaxBytes <= 33554432))) and
+            ((.BatchSize // 0) == 0 or ((.BatchSize >= 1) and (.BatchSize <= 2048))) and
+            ((.BatchMaxBytes // 0) == 0 or ((.BatchMaxBytes >= 4096) and (.BatchMaxBytes <= 2097152)))
+        ' "$cfg_dir/accesslog.json" >/dev/null 2>&1; then
+            echo -e "${green}[OK] accesslog.json 队列/批次配额在允许范围内${plain}"
+        else
+            echo -e "${red}[FAIL] accesslog.json 队列/批次配额超出范围 (Queue<=32768/32MiB, Batch<=2048/2MiB)${plain}"
+            failed=$((failed + 1))
+        fi
+    fi
+    echo "体检完成: 错误 $failed 项，警告 $warnings 项"
+    ((failed == 0))
+}
+
+update_shell() {
+    local stage manifest name expected actual helper
+    stage=$(mktemp -d /usr/local/.v2bx-shell-update.XXXXXX)
+    manifest="$stage/components.sha256"
+    if ! curl --proto '=https' --tlsv1.2 -fLsS --retry 3 -o "$manifest" "$script_base_url/components.sha256"; then
+        rm -rf -- "$stage"
+        echo ""
+        echo -e "${red}下载组件校验清单失败，请检查本机能否连接 Github${plain}"
+        before_show_menu
+        return 1
+    fi
+    for name in V2bX.sh initconfig.sh network-tune.sh resource-guard.sh fix-legacy-hy2-config.sh migrate-to-rmomo-v2bx.sh; do
+        helper="$stage/$name"
+        if ! curl --proto '=https' --tlsv1.2 -fLsS --retry 3 -o "$helper" "$script_base_url/$name"; then
+            rm -rf -- "$stage"
+            echo -e "${red}下载组件 $name 失败，未修改现有脚本${plain}"
+            before_show_menu
+            return 1
+        fi
+        expected=$(awk -v component="$name" '$2 == component || $2 == "*" component { print $1; exit }' "$manifest")
+        actual=$(sha256sum "$helper" | awk '{print $1}')
+        if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ || "${actual,,}" != "${expected,,}" ]] || ! bash -n "$helper"; then
+            rm -rf -- "$stage"
+            echo -e "${red}组件 $name SHA-256 或语法校验失败，未修改现有脚本${plain}"
+            before_show_menu
+            return 1
+        fi
+        chmod 0755 "$helper"
+    done
+    mkdir -p /usr/local/share/v2bx
+    for name in initconfig.sh network-tune.sh resource-guard.sh fix-legacy-hy2-config.sh migrate-to-rmomo-v2bx.sh; do
+        install -m 0755 "$stage/$name" "/usr/local/share/v2bx/.${name}.new"
+        mv -f -- "/usr/local/share/v2bx/.${name}.new" "/usr/local/share/v2bx/$name"
+    done
+    install -m 0755 "$stage/V2bX.sh" /usr/bin/.V2bX.update.new
+    mv -f -- /usr/bin/.V2bX.update.new /usr/bin/V2bX
+    rm -rf -- "$stage"
+    echo -e "${green}升级维护脚本及全部组件成功，请重新运行脚本${plain}" && exit 0
 }
 
 # 0: running, 1: not running, 2: not installed
@@ -576,7 +696,9 @@ show_usage() {
     echo "V2bX tune check|apply|rollback - 管理保守网络调优"
     echo "V2bX resources check|apply|status|rollback - 管理低内存保护"
     echo "V2bX x25519       - 生成 x25519 密钥"
-    echo "V2bX generate     - 生成 V2bX 配置文件"
+    echo "V2bX generate     - 生成 V2bX 配置文件 (覆盖旧配置)"
+    echo "V2bX addnode      - 追加节点到现有配置 (不覆盖)"
+    echo "V2bX check        - 检查配置文件与运行环境"
     echo "V2bX update       - 更新 V2bX"
     echo "V2bX update x.x.x - 安装 V2bX 指定版本"
     echo "V2bX install      - 安装 V2bX"
@@ -608,14 +730,16 @@ show_menu() {
   ${green}12.${plain} 查看 V2bX 版本
   ${green}13.${plain} 生成 X25519 密钥
   ${green}14.${plain} 升级 V2bX 维护脚本
-  ${green}15.${plain} 生成 V2bX 配置文件
+  ${green}15.${plain} 生成 V2bX 配置文件 (覆盖旧配置)
   ${green}16.${plain} 查看用户阻断/滥用日志
   ${green}17.${plain} 检查/应用低内存原生 Hy2 保护
-  ${green}18.${plain} 退出脚本
+  ${green}18.${plain} 追加节点到现有配置 (不覆盖)
+  ${green}19.${plain} 检查配置文件与运行环境
+  ${green}20.${plain} 退出脚本
  "
  #后续更新可加入上方字符串中
     show_status
-    echo && read -rp "请输入选择 [0-18]: " num
+    echo && read -rp "请输入选择 [0-20]: " num
 
     case "${num}" in
         0) config ;;
@@ -636,8 +760,10 @@ show_menu() {
         15) run_config_generator ;;
         16) show_user_log userlog "" 60 ;;
         17) manage_resources resources apply ;;
-        18) exit ;;
-        *) echo -e "${red}请输入正确的数字 [0-18]${plain}" ;;
+        18) run_append_node ;;
+        19) check_config_health ;;
+        20) exit ;;
+        *) echo -e "${red}请输入正确的数字 [0-20]${plain}" ;;
     esac
 }
 
@@ -657,6 +783,8 @@ if [[ $# > 0 ]]; then
         "update") check_install 0 && update 0 $2 ;;
         "config") config $* ;;
         "generate") run_config_generator ;;
+        "addnode"|"add") run_append_node ;;
+        "check") check_config_health ;;
         "install") check_uninstall 0 && install 0 ;;
         "uninstall") check_install 0 && uninstall 0 ;;
         "x25519") check_install 0 && generate_x25519_key 0 ;;

@@ -124,8 +124,10 @@ check_status() {
 }
 
 install_V2bX_safe() {
-    local requested_version="${1:-}" script_ref="${V2BX_SCRIPT_REF:-v0.1.2}"
-    local script_base="https://raw.githubusercontent.com/rmomo5285-droid/V2bX-script/${script_ref}"
+    local requested_version="${1:-}" script_ref="${V2BX_SCRIPT_REF:-master}"
+    local gh_proxy="${V2BX_GITHUB_PROXY:-}"
+    [[ -n "$gh_proxy" && "$gh_proxy" != */ ]] && gh_proxy="${gh_proxy}/"
+    local script_base="${gh_proxy}https://raw.githubusercontent.com/rmomo5285-droid/V2bX-script/${script_ref}"
     local migration migration_manifest temp_dir release_tag asset archive checksum expected actual helper name manifest
 
     # Existing production installs use the transactional migrator. It keeps the
@@ -177,9 +179,9 @@ install_V2bX_safe() {
     mkdir "$temp_dir/unpack" "$temp_dir/scripts"
     echo -e "下载并校验 rmomo5285-droid/V2bX ${green}${release_tag}${plain}"
     if ! curl --proto '=https' --tlsv1.2 -fL --retry 3 --connect-timeout 15 --max-time 600 \
-            -o "$archive" "https://github.com/rmomo5285-droid/V2bX/releases/download/$release_tag/$asset" ||
+            -o "$archive" "${gh_proxy}https://github.com/rmomo5285-droid/V2bX/releases/download/$release_tag/$asset" ||
        ! curl --proto '=https' --tlsv1.2 -fL --retry 3 --connect-timeout 15 --max-time 120 \
-            -o "$checksum" "https://github.com/rmomo5285-droid/V2bX/releases/download/$release_tag/$asset.sha256"; then
+            -o "$checksum" "${gh_proxy}https://github.com/rmomo5285-droid/V2bX/releases/download/$release_tag/$asset.sha256"; then
         rm -rf -- "$temp_dir"
         echo -e "${red}release 或 SHA-256 下载失败，未修改安装目录${plain}"
         return 1

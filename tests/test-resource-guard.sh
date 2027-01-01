@@ -58,8 +58,8 @@ run_guard rollback | grep -Fq 'ROLLED BACK'
 
 cat > "$root/etc/V2bX/config.json" <<'EOF'
 {
-  "Cores": [{"Type":"sing"}],
-  "Nodes": [{"Core":"sing","NodeType":"hysteria2"}]
+  "Cores": [{"Type":"xray"}],
+  "Nodes": [{"Core":"xray","NodeType":"vless"}]
 }
 EOF
 run_guard apply | grep -Fq 'NOT APPLICABLE: not-native-hy2-only'
